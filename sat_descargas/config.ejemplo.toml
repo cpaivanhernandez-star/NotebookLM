@@ -1,0 +1,41 @@
+# Copie este archivo como config.toml y ajuste los datos.
+# Use comillas simples para rutas de Windows ('C:\ruta\archivo').
+
+# Carpeta donde se guardan los PDF. Recomendado: una carpeta sincronizada
+# con Google Drive / OneDrive para que el equipo vea siempre lo vigente.
+carpeta_salida = 'C:\Users\SuUsuario\Google Drive\Fiscal\Constancias SAT'
+
+# Días adicionales que no deben contar como hábiles (formato AAAA-MM-DD).
+# Ya se consideran: art. 74 LFT, Jueves y Viernes Santo, sábados y domingos.
+dias_inhabiles_extra = [
+  # "2026-12-12",
+]
+
+tiempo_espera_seg = 90          # espera máxima por respuesta del SAT
+reintentos = 2                  # intentos por documento
+pausa_entre_empresas_seg = 5
+
+# Una sección [[empresas]] por cada RFC.
+# La contraseña NO va aquí: se guarda con
+#   python sat_descargas.py guardar-contrasena RFC
+[[empresas]]
+rfc = "AAA010101AAA"
+nombre = "Empresa Uno, S.A. de C.V."
+certificado = 'C:\efirma\AAA010101AAA\aaa010101aaa.cer'
+llave = 'C:\efirma\AAA010101AAA\Claveprivada_FIEL_AAA010101AAA.key'
+documentos = ["csf", "32d"]
+
+[[empresas]]
+rfc = "BBB020202BBB"
+nombre = "Empresa Dos, S.A. de C.V."
+certificado = 'C:\efirma\BBB020202BBB\bbb020202bbb.cer'
+llave = 'C:\efirma\BBB020202BBB\Claveprivada_FIEL_BBB020202BBB.key'
+documentos = ["csf", "32d"]
+
+# --- Opcional: solo si el SAT cambia su portal ---
+# [urls]
+# csf = "https://rfcampc.siat.sat.gob.mx/PTSC/IdcSiat/IdcGeneraConstancia.jsf"
+# 32d = "https://ptsc32d.clouda.sat.gob.mx/?/reporteOpinion32DContribuyente"
+#
+# [selectores]
+# accion_csf = ["button:has-text('Generar Constancia')"]

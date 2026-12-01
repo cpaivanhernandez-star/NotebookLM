@@ -1,0 +1,8 @@
+# Datos sensibles y locales: nunca subir
+config.toml
+estado.json
+logs/
+.venv/
+*.cer
+*.key
+*.pdf
