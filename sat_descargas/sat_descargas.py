@@ -689,6 +689,8 @@ def cmd_generar_config(args) -> int:
         if previo and previo["vence"] >= info["vence"]:
             continue
         llaves = sorted(cer.parent.glob("*.key"))
+        if len(llaves) > 1:  # carpeta con varias e.firmas: emparejar por RFC en el nombre
+            llaves = [k for k in llaves if info["rfc"] in k.name.upper()] or llaves
         preferidas = [k for k in llaves if "FIEL" in k.name.upper()] or llaves
         info.update(cer=cer, key=preferidas[0] if preferidas else None,
                     revisar=len(preferidas) != 1)
