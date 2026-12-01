@@ -1,17 +1,21 @@
 @echo off
 REM Instalacion unica. Requiere Python 3.11 o superior (python.org).
 cd /d "%~dp0"
+echo Instalando... esto tarda de 3 a 10 minutos. No cierre esta ventana.
+echo.
 py -3 -m venv .venv || goto :error
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt || goto :error
 ".venv\Scripts\python.exe" -m playwright install chromium || goto :error
-if not exist config.toml copy config.ejemplo.toml config.toml
 echo.
-echo Instalacion terminada. Edite config.toml y luego guarde las contrasenas:
-echo   .venv\Scripts\python.exe sat_descargas.py guardar-contrasena SU_RFC
+echo ============================================================
+echo  Instalacion terminada.
+echo  Siguiente paso: doble clic en configurar.bat
+echo ============================================================
 pause
 exit /b 0
 :error
-echo Hubo un error en la instalacion.
+echo.
+echo Hubo un error en la instalacion. Tome una captura de esta ventana.
 pause
 exit /b 1
