@@ -674,10 +674,15 @@ def cmd_generar_config(args) -> int:
         return 1
     hoy = dt.datetime.now(dt.timezone.utc)
     encontrados: dict[str, dict] = {}
-    for cer in sorted(carpeta.rglob("*.cer")):
+    # Certificados con cualquier terminación (.cer, .crt, .pem o sin terminación).
+    candidatos = sorted(f for f in carpeta.rglob("*") if f.is_file()
+                        and f.suffix.lower() in {".cer", ".crt", ".pem", ""}
+                        and f.stat().st_size < 20000)
+    for cer in candidatos:
         info = datos_certificado(cer)
         if not info or not info["rfc"]:
-            print(f"  (se omite, no es certificado del SAT legible) {cer}")
+            if cer.suffix.lower() in {".cer", ".crt"}:
+                print(f"  (se omite, no es certificado del SAT legible) {cer}")
             continue
         if info["es_sello"]:
             print(f"  (se omite, es Certificado de Sello Digital, no e.firma) {cer}")
@@ -695,6 +700,11 @@ def cmd_generar_config(args) -> int:
         info.update(cer=cer, key=preferidas[0] if preferidas else None,
                     revisar=len(preferidas) != 1)
         encontrados[info["rfc"]] = info
+
+    for key in sorted(carpeta.rglob("*.key")):
+        m = RFC_RE.search(key.name.upper())
+        if m and m.group(1) not in encontrados:
+            print(f"  (AVISO: hay .key de {m.group(1)} pero no se encontró su certificado vigente) {key}")
 
     if not encontrados:
         print("No se encontró ninguna e.firma vigente.")
