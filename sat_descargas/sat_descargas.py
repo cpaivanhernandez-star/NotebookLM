@@ -543,6 +543,8 @@ def cmd_ejecutar(args) -> int:
                 problema = "Sin contraseña de e.firma guardada (use guardar-contrasena)."
             elif not (empresa.certificado.exists() and empresa.llave.exists()):
                 problema = "No se encuentran los archivos .cer / .key."
+            else:
+                problema = validar_llave(empresa.certificado, empresa.llave, contrasena)
             if problema:
                 hubo_error = True
                 for d in docs:
@@ -610,17 +612,176 @@ def _fila(empresa: Empresa, tipo: str, resultado: str, sentido: str = "", fecha:
             "sentido": sentido, "fecha_emision": fecha, "archivo": archivo, "detalle": detalle}
 
 
+RFC_RE = re.compile(r"\b([A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3})\b")
+
+
+def datos_certificado(ruta_cer: Path) -> dict | None:
+    """Lee RFC, nombre, vigencia y tipo (FIEL o sello digital) de un .cer del SAT."""
+    try:
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        datos = ruta_cer.read_bytes()
+        try:
+            cert = x509.load_der_x509_certificate(datos)
+        except ValueError:
+            cert = x509.load_pem_x509_certificate(datos)
+    except Exception as exc:
+        log.debug("No se pudo leer %s: %s", ruta_cer, exc)
+        return None
+    sujeto = cert.subject
+    def valor(oid):
+        attrs = sujeto.get_attributes_for_oid(oid)
+        if not attrs:
+            return ""
+        v = attrs[0].value
+        return v.decode("utf-8", "ignore") if isinstance(v, bytes) else str(v)
+    from cryptography.x509.oid import ObjectIdentifier
+    rfc_texto = valor(ObjectIdentifier("2.5.4.45")) or sujeto.rfc4514_string()
+    m = RFC_RE.search(rfc_texto.upper())
+    return {
+        "rfc": m.group(1) if m else "",
+        "nombre": valor(NameOID.COMMON_NAME) or valor(NameOID.ORGANIZATION_NAME),
+        "vence": cert.not_valid_after_utc,
+        "es_sello": bool(valor(NameOID.ORGANIZATIONAL_UNIT_NAME)),  # los CSD traen sucursal (OU)
+        "llave_publica": cert.public_key(),
+    }
+
+
+def validar_llave(ruta_cer: Path, ruta_key: Path, contrasena: str) -> str | None:
+    """Devuelve None si la contraseña abre el .key y corresponde al .cer; si no, el motivo."""
+    try:
+        from cryptography.hazmat.primitives import serialization
+    except ImportError:
+        return None
+    try:
+        datos = ruta_key.read_bytes()
+        try:
+            llave = serialization.load_der_private_key(datos, password=contrasena.encode())
+        except ValueError:
+            llave = serialization.load_pem_private_key(datos, password=contrasena.encode())
+    except Exception:
+        return "La contraseña no abre el archivo .key (contraseña incorrecta o archivo dañado)."
+    info = datos_certificado(ruta_cer)
+    if info and info["llave_publica"].public_numbers() != llave.public_key().public_numbers():
+        return "El .key no corresponde a ese .cer (son de e.firmas distintas)."
+    return None
+
+
+def cmd_generar_config(args) -> int:
+    carpeta = Path(args.carpeta).expanduser()
+    if not carpeta.exists():
+        print(f"No existe la carpeta {carpeta}")
+        return 1
+    hoy = dt.datetime.now(dt.timezone.utc)
+    encontrados: dict[str, dict] = {}
+    for cer in sorted(carpeta.rglob("*.cer")):
+        info = datos_certificado(cer)
+        if not info or not info["rfc"]:
+            print(f"  (se omite, no es certificado del SAT legible) {cer}")
+            continue
+        if info["es_sello"]:
+            print(f"  (se omite, es Certificado de Sello Digital, no e.firma) {cer}")
+            continue
+        if info["vence"] < hoy:
+            print(f"  (se omite, e.firma VENCIDA el {info['vence'].date()}) {cer}")
+            continue
+        previo = encontrados.get(info["rfc"])
+        if previo and previo["vence"] >= info["vence"]:
+            continue
+        llaves = sorted(cer.parent.glob("*.key"))
+        preferidas = [k for k in llaves if "FIEL" in k.name.upper()] or llaves
+        info.update(cer=cer, key=preferidas[0] if preferidas else None,
+                    revisar=len(preferidas) != 1)
+        encontrados[info["rfc"]] = info
+
+    if not encontrados:
+        print("No se encontró ninguna e.firma vigente.")
+        return 1
+
+    morales = sum(len(r) == 12 for r in encontrados)
+    lineas = [
+        "# Generado automáticamente con: sat_descargas.py generar-config",
+        f"# {len(encontrados)} contribuyentes: {morales} personas morales, "
+        f"{len(encontrados) - morales} personas físicas.",
+        "",
+        f"carpeta_salida = '{Path(args.salida).expanduser()}'",
+        "",
+        "dias_inhabiles_extra = []",
+        "",
+        "tiempo_espera_seg = 90",
+        "reintentos = 2",
+        "pausa_entre_empresas_seg = 5",
+        "",
+    ]
+    for rfc, info in sorted(encontrados.items(), key=lambda x: (len(x[0]) != 12, x[0])):
+        tipo = "Persona moral" if len(rfc) == 12 else "Persona física"
+        nombre = info["nombre"].replace('"', "'")
+        lineas += [
+            f"# {tipo} — e.firma vigente hasta {info['vence'].date()}"
+            + ("   <<< REVISAR: hay varios .key o ninguno en la carpeta" if info["revisar"] else ""),
+            "[[empresas]]",
+            f'rfc = "{rfc}"',
+            f'nombre = "{nombre}"',
+            f"certificado = '{info['cer']}'",
+            f"llave = '{info['key'] or 'FALTA_ARCHIVO_KEY'}'",
+            'documentos = ["csf", "32d"]',
+            "",
+        ]
+    destino = ARCHIVO_CONFIG
+    if destino.exists() and not args.sobrescribir:
+        respaldo = destino.with_name(f"config_respaldo_{dt.datetime.now():%Y%m%d_%H%M%S}.toml")
+        destino.rename(respaldo)
+        print(f"Se respaldó la configuración anterior en {respaldo.name}")
+    destino.write_text("\n".join(lineas), encoding="utf-8")
+
+    print(f"\nSe encontraron {len(encontrados)} e.firmas vigentes "
+          f"({morales} morales, {len(encontrados) - morales} físicas):\n")
+    for rfc, info in sorted(encontrados.items(), key=lambda x: (len(x[0]) != 12, x[0])):
+        marca = "  <<< REVISAR" if info["revisar"] else ""
+        print(f"  {rfc:<13}  {info['nombre'][:45]:<45}  vence {info['vence'].date()}{marca}")
+    print(f"\nConfiguración guardada en {destino}")
+    return 0
+
+
 def cmd_guardar_contrasena(args) -> int:
     import keyring
-    rfc = args.rfc.upper()
-    primera = getpass.getpass(f"Contraseña de la clave privada de la e.firma de {rfc}: ")
-    segunda = getpass.getpass("Confírmela: ")
-    if not primera or primera != segunda:
-        print("Las contraseñas no coinciden o están vacías. No se guardó nada.")
-        return 1
-    keyring.set_password(SERVICIO_KEYRING, rfc, primera)
-    print(f"Guardada en el almacén seguro del sistema (servicio '{SERVICIO_KEYRING}', usuario {rfc}).")
-    return 0
+    empresas = {}
+    if ARCHIVO_CONFIG.exists():
+        empresas = {e.rfc: e for e in cargar_config().empresas}
+    if args.rfc:
+        rfcs = [args.rfc.upper()]
+    else:
+        rfcs = [r for r in empresas if args.todas or not obtener_contrasena(r)]
+        if not rfcs:
+            print("Todas las empresas ya tienen contraseña guardada. Use --todas para reescribirlas.")
+            return 0
+    errores = 0
+    for rfc in rfcs:
+        empresa = empresas.get(rfc)
+        titulo = f"{rfc} — {empresa.nombre}" if empresa else rfc
+        print(f"\n{titulo}")
+        for _ in range(3):
+            contrasena = getpass.getpass("  Contraseña de la e.firma (no se ve al escribir): ")
+            if not contrasena:
+                print("  Vacía; se omite este RFC.")
+                break
+            if empresa and empresa.certificado.exists() and empresa.llave.exists():
+                problema = validar_llave(empresa.certificado, empresa.llave, contrasena)
+                if problema:
+                    print(f"  ✗ {problema} Intente de nuevo.")
+                    continue
+                print("  ✓ Contraseña correcta: abre el .key y coincide con el .cer.")
+            else:
+                if getpass.getpass("  Confírmela: ") != contrasena:
+                    print("  No coinciden. Intente de nuevo.")
+                    continue
+            keyring.set_password(SERVICIO_KEYRING, rfc, contrasena)
+            print("  Guardada en el Administrador de credenciales.")
+            break
+        else:
+            errores += 1
+            print("  No se guardó después de 3 intentos.")
+    return 1 if errores else 0
 
 
 def cmd_verificar(args) -> int:
@@ -635,9 +796,16 @@ def cmd_verificar(args) -> int:
             ok = ruta.exists()
             errores += not ok
             print(f"{etiqueta}: {'OK' if ok else 'NO EXISTE'}  {ruta}")
-        tiene = bool(obtener_contrasena(e.rfc))
-        errores += not tiene
-        print(f"  contraseña guardada: {'OK' if tiene else 'FALTA (use guardar-contrasena)'}")
+        contrasena = obtener_contrasena(e.rfc)
+        if not contrasena:
+            errores += 1
+            print("  contraseña guardada: FALTA (use guardar-contrasena)")
+        elif e.certificado.exists() and e.llave.exists():
+            problema = validar_llave(e.certificado, e.llave, contrasena)
+            errores += bool(problema)
+            print(f"  contraseña guardada: {'OK (abre el .key)' if not problema else 'ERROR: ' + problema}")
+        else:
+            print("  contraseña guardada: OK")
         vence = vigencia_certificado(e.certificado) if e.certificado.exists() else None
         if vence:
             dias = (vence.date() - hoy).days
@@ -668,8 +836,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--solo", choices=list(DOCUMENTOS), help="Solo un tipo de documento.")
     p.set_defaults(func=cmd_ejecutar)
 
-    p = sub.add_parser("guardar-contrasena", help="Guarda la contraseña de la e.firma de un RFC.")
-    p.add_argument("rfc")
+    p = sub.add_parser("generar-config", help="Crea config.toml leyendo una carpeta con e.firmas.")
+    p.add_argument("carpeta", help=r"Carpeta con las e.firmas, p. ej. C:\Firmas")
+    p.add_argument("--salida", default=str(Path.home() / "Documents" / "Constancias SAT"),
+                   help="Carpeta donde se guardarán los PDF.")
+    p.add_argument("--sobrescribir", action="store_true", help="No respaldar el config.toml anterior.")
+    p.set_defaults(func=cmd_generar_config)
+
+    p = sub.add_parser("guardar-contrasena",
+                       help="Guarda (y comprueba) contraseñas de e.firma. Sin RFC: todas las que falten.")
+    p.add_argument("rfc", nargs="?")
+    p.add_argument("--todas", action="store_true", help="Pedir de nuevo todas, aunque ya existan.")
     p.set_defaults(func=cmd_guardar_contrasena)
 
     p = sub.add_parser("verificar", help="Revisa configuración, archivos, contraseñas y vigencias.")
