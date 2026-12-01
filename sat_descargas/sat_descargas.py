@@ -46,9 +46,16 @@ DOCUMENTOS = {
     "32d": "Opinión de Cumplimiento 32-D",
 }
 
+# Flujo de acceso del portal del SAT. Entrar directo a IdcGeneraConstancia.jsf
+# produce "ERROR DE SEGURIDAD": primero hay que iniciar sesión (login_csf) y
+# luego pasar por el SessionBroker.
 URLS_DEFAULT = {
-    "csf": "https://rfcampc.siat.sat.gob.mx/PTSC/IdcSiat/IdcGeneraConstancia.jsf",
+    "login_csf": "https://login.siat.sat.gob.mx/nidp/idff/sso?id=fiel_Aviso",
+    "csf": ("https://rfcampc.siat.sat.gob.mx/app/seg/SessionBroker?url=/PTSC/IdcSiat/autc/"
+            "ReimpresionTramite/ConsultaTramite.jsf&parametro=c&idSessionBit=&idSessionBit=null"),
+    "csf_pdf": "https://rfcampc.siat.sat.gob.mx/PTSC/IdcSiat/IdcGeneraConstancia.jsf",
     "32d": "https://ptsc32d.clouda.sat.gob.mx/?/reporteOpinion32DContribuyente",
+    "32d_pdf": "https://ptsc32d.clouda.sat.gob.mx/RespuestaCompleta/ObtenerRespuestaCompletaPdf",
 }
 
 # Cada clave admite varias alternativas; se usa la primera que exista en la
@@ -60,6 +67,9 @@ SELECTORES_DEFAULT = {
     "archivo_key": ["#filePrivateKey", "input[type=file] >> nth=1"],
     "contrasena": ["#privateKeyPassword", "input[type=password]"],
     "enviar": ["#submit", "button:has-text('Enviar')", "input[value='Enviar']"],
+    "continuar_aviso": ["button:has-text('Continuar')", "input[value*='Continuar']",
+                        "button:has-text('Aceptar')", "input[value*='Aceptar']",
+                        "input[type=submit]", "button[type=submit]"],
     "accion_csf": ["button:has-text('Generar Constancia')",
                    "input[value*='Generar Constancia']",
                    "a:has-text('Generar Constancia')"],
@@ -309,7 +319,9 @@ class CapturaPDF:
 
     def _al_responder(self, respuesta):
         tipo = (respuesta.headers.get("content-type") or "").lower()
-        if "pdf" in tipo or respuesta.url.lower().split("?")[0].endswith(".pdf"):
+        url = respuesta.url.lower()
+        if ("pdf" in tipo or url.split("?")[0].endswith(".pdf")
+                or "obtenerrespuestacompletapdf" in url):
             self.respuestas.append(respuesta)
 
     def _revisar(self) -> bytes | None:
@@ -327,6 +339,9 @@ class CapturaPDF:
                 datos = respuesta.body()
                 if datos.startswith(b"%PDF-"):
                     return datos
+                pdf = _pdf_de_json(datos)
+                if pdf:
+                    return pdf
             except Exception as exc:
                 log.debug("Respuesta PDF sin cuerpo (probablemente es descarga): %s", exc)
         return None
@@ -374,16 +389,27 @@ def _pide_login(pagina, sel) -> bool:
 
 def iniciar_sesion_efirma(pagina, empresa: Empresa, contrasena: str, sel, segundos: float):
     log.info("  Iniciando sesión con e.firma…")
-    formulario_listo = (pagina.locator("input[type=file]").count()
-                        and _buscar(pagina, sel["contrasena"], segundos=1) is not None)
-    if not formulario_listo:
+    especifico = sel["contrasena"][0]  # campo de la e.firma (no el de la contraseña CIEC)
+
+    def visible(selector):
+        loc = pagina.locator(selector).first
+        try:
+            return loc.count() and loc.is_visible()
+        except Exception:
+            return False
+
+    if not visible(especifico):
         boton = _buscar(pagina, sel["boton_efirma"], segundos=10)
-        if boton is None:
+        if boton is not None:
+            boton.click()
+            pagina.wait_for_timeout(1500)
+        elif not pagina.locator("input[type=file]").count():
             raise RuntimeError("No se encontró la opción de acceso con e.firma.")
-        boton.click()
     cer = _buscar(pagina, sel["archivo_cer"], segundos=15, visible=False)
     key = _buscar(pagina, sel["archivo_key"], segundos=5, visible=False)
-    pwd = _buscar(pagina, sel["contrasena"], segundos=5)
+    pwd = _buscar(pagina, [especifico], segundos=10)
+    if pwd is None and pagina.locator("input[type=password]:visible").count() == 1:
+        pwd = _buscar(pagina, sel["contrasena"][1:], segundos=2)
     if not (cer and key and pwd):
         raise RuntimeError("No se encontraron los campos de e.firma (.cer, .key, contraseña).")
     cer.set_input_files(str(empresa.certificado))
@@ -404,36 +430,122 @@ def iniciar_sesion_efirma(pagina, empresa: Empresa, contrasena: str, sel, segund
         raise RuntimeError(f"El SAT rechazó el acceso con e.firma. {mensaje}".strip())
 
 
-def obtener_documento(pagina, contexto, tipo: str, empresa: Empresa, contrasena: str, cfg: Config) -> bytes:
+def _pdf_de_json(datos: bytes) -> bytes | None:
+    """La 32-D llega como JSON con el PDF en base64 (campo ContenidoBase64)."""
+    import base64
+    try:
+        contenido = json.loads(datos).get("ContenidoBase64")
+        pdf = base64.b64decode(contenido) if contenido else b""
+        return pdf if pdf.startswith(b"%PDF-") else None
+    except Exception:
+        return None
+
+
+def _ir(pagina, url: str, cfg: Config):
+    """Navega tolerando que la página dispare una descarga en lugar de cargar."""
+    try:
+        pagina.goto(url, wait_until="domcontentloaded", timeout=cfg.tiempo_espera_seg * 1000)
+    except Exception as exc:
+        if "Download is starting" not in str(exc) and "net::ERR_ABORTED" not in str(exc):
+            raise
+    _esperar_carga(pagina, 30)
+
+
+def _revisar_error_sat(pagina):
+    if "Error.jsf" in pagina.url or "error" in pagina.url.lower().split("/")[-1]:
+        texto = ""
+        try:
+            texto = re.sub(r"\s+", " ", pagina.inner_text("body"))[:200]
+        except Exception:
+            pass
+        raise RuntimeError(f"El SAT mostró una página de error ({pagina.url}). {texto}".strip())
+
+
+def _asegurar_sesion(pagina, empresa, contrasena, cfg: Config):
     sel = cfg.selectores
+    if not _pide_login(pagina, sel):
+        # Página de aviso previa al formulario de e.firma.
+        boton = _buscar(pagina, sel["continuar_aviso"], segundos=5)
+        if boton is not None and not pagina.locator("input[type=file]").count():
+            boton.click()
+            _esperar_carga(pagina, 30)
+    if _pide_login(pagina, sel):
+        iniciar_sesion_efirma(pagina, empresa, contrasena, sel, cfg.tiempo_espera_seg)
+
+
+def obtener_csf(pagina, contexto, empresa: Empresa, contrasena: str, cfg: Config) -> bytes:
     captura = CapturaPDF(contexto)
     try:
-        pagina.goto(cfg.urls[tipo], wait_until="domcontentloaded", timeout=cfg.tiempo_espera_seg * 1000)
-        _esperar_carga(pagina, 20)
-        if _pide_login(pagina, sel):
-            iniciar_sesion_efirma(pagina, empresa, contrasena, sel, cfg.tiempo_espera_seg)
-            datos = captura.esperar(pagina, 3)
-            if datos:
-                return datos
-            if cfg.urls[tipo].split("?")[0] not in pagina.url:
-                pagina.goto(cfg.urls[tipo], wait_until="domcontentloaded",
-                            timeout=cfg.tiempo_espera_seg * 1000)
-                _esperar_carga(pagina, 20)
-
-        datos = captura.esperar(pagina, 5)  # la 32-D a veces llega sola
+        # 1) Iniciar sesión en la puerta de entrada del SAT.
+        _ir(pagina, cfg.urls["login_csf"], cfg)
+        _asegurar_sesion(pagina, empresa, contrasena, cfg)
+        # 2) Entrar a la aplicación por el SessionBroker (los formularios SAML se envían solos).
+        _ir(pagina, cfg.urls["csf"], cfg)
+        if _pide_login(pagina, cfg.selectores):
+            _asegurar_sesion(pagina, empresa, contrasena, cfg)
+            _ir(pagina, cfg.urls["csf"], cfg)
+        _revisar_error_sat(pagina)
+        # 3) Botón "Generar Constancia".
+        accion = _buscar(pagina, cfg.selectores["accion_csf"], segundos=25)
+        if accion is None:
+            raise RuntimeError("No apareció el botón 'Generar Constancia' en el portal del SAT.")
+        accion.click()
+        datos = captura.esperar(pagina, 25)
         if datos:
             return datos
-
-        accion = _buscar(pagina, sel[f"accion_{tipo}"], segundos=20)
-        if accion is None:
-            raise RuntimeError(f"No se encontró el botón para generar {DOCUMENTOS[tipo]}.")
-        accion.click()
+        # 4) Si no se abrió solo, pedir el PDF directamente (la sesión ya quedó lista).
+        _ir(pagina, cfg.urls["csf_pdf"], cfg)
         datos = captura.esperar(pagina, cfg.tiempo_espera_seg)
         if not datos:
-            raise RuntimeError(f"El SAT no entregó el PDF de {DOCUMENTOS[tipo]} a tiempo.")
+            _revisar_error_sat(pagina)
+            raise RuntimeError("El SAT no entregó el PDF de la Constancia a tiempo.")
         return datos
     finally:
         captura.detener()
+
+
+def obtener_32d(pagina, contexto, empresa: Empresa, contrasena: str, cfg: Config) -> bytes:
+    captura = CapturaPDF(contexto)
+    try:
+        _ir(pagina, cfg.urls["32d"], cfg)
+        _asegurar_sesion(pagina, empresa, contrasena, cfg)
+        _esperar_carga(pagina, 40)
+        if "ptsc32d" not in pagina.url:
+            _ir(pagina, cfg.urls["32d"], cfg)
+        _revisar_error_sat(pagina)
+        datos = captura.esperar(pagina, 15)  # la aplicación suele pedir el PDF sola
+        if datos:
+            return datos
+        accion = _buscar(pagina, cfg.selectores["accion_32d"], segundos=5)
+        if accion is not None:
+            accion.click()
+            datos = captura.esperar(pagina, 30)
+            if datos:
+                return datos
+        # Pedir el PDF con la sesión ya iniciada, como lo hace la propia aplicación.
+        import uuid
+        cuerpo = {"canal": "G", "curp": "", "idCorrelacion": str(uuid.uuid4()), "ip": "127.0.0.1",
+                  "rfc": empresa.rfc, "tipoConsulta": "COMPLETA", "tipoReporte": "32D",
+                  "usuario": empresa.rfc, "rfcCorto": empresa.rfc}
+        texto = pagina.evaluate(
+            """async ([url, cuerpo]) => {
+                const r = await fetch(url, {method: "POST", credentials: "include",
+                    headers: {"Accept": "application/json", "Content-Type": "application/json"},
+                    body: JSON.stringify(cuerpo)});
+                return await r.text();
+            }""", [cfg.urls["32d_pdf"], cuerpo])
+        datos = _pdf_de_json(texto.encode())
+        if not datos:
+            raise RuntimeError("El SAT no entregó el PDF de la Opinión 32-D.")
+        return datos
+    finally:
+        captura.detener()
+
+
+def obtener_documento(pagina, contexto, tipo: str, empresa: Empresa, contrasena: str, cfg: Config) -> bytes:
+    if tipo == "csf":
+        return obtener_csf(pagina, contexto, empresa, contrasena, cfg)
+    return obtener_32d(pagina, contexto, empresa, contrasena, cfg)
 
 
 # --------------------------------------------------------------------------
