@@ -374,6 +374,18 @@ def _buscar(pagina, alternativas: list[str], segundos: float = 10, visible: bool
         pagina.wait_for_timeout(400)
 
 
+def _clic(loc, descripcion: str) -> bool:
+    """Da clic; si algo tapa el botón (aviso, 'cargando'), reintenta forzado y no detiene el proceso."""
+    for forzar in (False, True):
+        try:
+            loc.click(timeout=10000, force=forzar)
+            return True
+        except Exception as exc:
+            log.info("  Clic en %s no respondió%s: %s", descripcion, " (forzado)" if forzar else "",
+                     str(exc).splitlines()[0][:120])
+    return False
+
+
 def _esperar_carga(pagina, segundos: float = 30):
     try:
         pagina.wait_for_load_state("networkidle", timeout=segundos * 1000)
@@ -401,7 +413,7 @@ def iniciar_sesion_efirma(pagina, empresa: Empresa, contrasena: str, sel, segund
     if not visible(especifico):
         boton = _buscar(pagina, sel["boton_efirma"], segundos=10)
         if boton is not None:
-            boton.click()
+            _clic(boton, "e.firma")
             pagina.wait_for_timeout(1500)
         elif not pagina.locator("input[type=file]").count():
             raise RuntimeError("No se encontró la opción de acceso con e.firma.")
@@ -418,7 +430,8 @@ def iniciar_sesion_efirma(pagina, empresa: Empresa, contrasena: str, sel, segund
     enviar = _buscar(pagina, sel["enviar"], segundos=10)
     if enviar is None:
         raise RuntimeError("No se encontró el botón Enviar.")
-    enviar.click()
+    if not _clic(enviar, "Enviar"):
+        raise RuntimeError("No se pudo dar clic en Enviar en el acceso con e.firma.")
     _esperar_carga(pagina, segundos)
     if pagina.locator("input[type=file]").count() and pagina.locator("input[type=password]").count():
         mensaje = ""
@@ -467,7 +480,7 @@ def _asegurar_sesion(pagina, empresa, contrasena, cfg: Config):
         # Página de aviso previa al formulario de e.firma.
         boton = _buscar(pagina, sel["continuar_aviso"], segundos=5)
         if boton is not None and not pagina.locator("input[type=file]").count():
-            boton.click()
+            _clic(boton, "Continuar")
             _esperar_carga(pagina, 30)
     if _pide_login(pagina, sel):
         iniciar_sesion_efirma(pagina, empresa, contrasena, sel, cfg.tiempo_espera_seg)
@@ -486,19 +499,19 @@ def obtener_csf(pagina, contexto, empresa: Empresa, contrasena: str, cfg: Config
             _ir(pagina, cfg.urls["csf"], cfg)
         _revisar_error_sat(pagina)
         # 3) Botón "Generar Constancia".
-        accion = _buscar(pagina, cfg.selectores["accion_csf"], segundos=25)
+        accion = _buscar(pagina, cfg.selectores["accion_csf"], segundos=40)
         if accion is None:
-            raise RuntimeError("No apareció el botón 'Generar Constancia' en el portal del SAT.")
-        accion.click()
-        datos = captura.esperar(pagina, 25)
-        if datos:
-            return datos
+            log.info("  No apareció 'Generar Constancia'; se intenta la descarga directa.")
+        elif _clic(accion, "Generar Constancia"):
+            datos = captura.esperar(pagina, 25)
+            if datos:
+                return datos
         # 4) Si no se abrió solo, pedir el PDF directamente (la sesión ya quedó lista).
         _ir(pagina, cfg.urls["csf_pdf"], cfg)
         datos = captura.esperar(pagina, cfg.tiempo_espera_seg)
         if not datos:
             _revisar_error_sat(pagina)
-            raise RuntimeError("El SAT no entregó el PDF de la Constancia a tiempo.")
+            raise RuntimeError("El SAT no entregó el PDF de la Constancia (no apareció 'Generar Constancia').")
         return datos
     finally:
         captura.detener()
@@ -517,8 +530,7 @@ def obtener_32d(pagina, contexto, empresa: Empresa, contrasena: str, cfg: Config
         if datos:
             return datos
         accion = _buscar(pagina, cfg.selectores["accion_32d"], segundos=5)
-        if accion is not None:
-            accion.click()
+        if accion is not None and _clic(accion, "Descargar 32-D"):
             datos = captura.esperar(pagina, 30)
             if datos:
                 return datos
@@ -527,13 +539,23 @@ def obtener_32d(pagina, contexto, empresa: Empresa, contrasena: str, cfg: Config
         cuerpo = {"canal": "G", "curp": "", "idCorrelacion": str(uuid.uuid4()), "ip": "127.0.0.1",
                   "rfc": empresa.rfc, "tipoConsulta": "COMPLETA", "tipoReporte": "32D",
                   "usuario": empresa.rfc, "rfcCorto": empresa.rfc}
-        texto = pagina.evaluate(
-            """async ([url, cuerpo]) => {
-                const r = await fetch(url, {method: "POST", credentials: "include",
-                    headers: {"Accept": "application/json", "Content-Type": "application/json"},
-                    body: JSON.stringify(cuerpo)});
-                return await r.text();
-            }""", [cfg.urls["32d_pdf"], cuerpo])
+        if "ptsc32d" not in pagina.url:
+            _ir(pagina, cfg.urls["32d"], cfg)
+        texto = ""
+        for intento in range(3):
+            try:
+                texto = pagina.evaluate(
+                """async ([url, cuerpo]) => {
+                    const r = await fetch(url, {method: "POST", credentials: "include",
+                        headers: {"Accept": "application/json", "Content-Type": "application/json"},
+                        body: JSON.stringify(cuerpo)});
+                    return await r.text();
+                }""", [cfg.urls["32d_pdf"], cuerpo])
+            except Exception as exc:
+                log.info("  Solicitud directa de 32-D falló: %s", str(exc).splitlines()[0][:120])
+            if _pdf_de_json(texto.encode()):
+                break
+            pagina.wait_for_timeout(5000)
         datos = _pdf_de_json(texto.encode())
         if not datos:
             raise RuntimeError("El SAT no entregó el PDF de la Opinión 32-D.")
