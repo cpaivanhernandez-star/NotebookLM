@@ -487,7 +487,7 @@ def configurar_log(visible_consola: bool = True) -> None:
     archivo = logging.FileHandler(CARPETA_LOGS / f"{dt.date.today().isoformat()}.log", encoding="utf-8")
     archivo.setFormatter(formato)
     log.addHandler(archivo)
-    if visible_consola:
+    if visible_consola and sys.stderr is not None:  # pythonw no tiene consola
         consola = logging.StreamHandler()
         consola.setFormatter(formato)
         log.addHandler(consola)
