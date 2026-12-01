@@ -702,7 +702,7 @@ def cmd_generar_config(args) -> int:
         encontrados[info["rfc"]] = info
 
     for key in sorted(carpeta.rglob("*.key")):
-        m = RFC_RE.search(key.name.upper())
+        m = re.search(r"(?<![A-Z0-9])([A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3})(?![A-Z0-9])", key.name.upper())
         if m and m.group(1) not in encontrados:
             print(f"  (AVISO: hay .key de {m.group(1)} pero no se encontró su certificado vigente) {key}")
 
