@@ -625,7 +625,7 @@ def cmd_ejecutar(args) -> int:
     hoy = dt.date.today()
     mes = hoy.strftime("%Y-%m")
     inicio = primer_dia_habil(hoy.year, hoy.month, cfg.dias_inhabiles_extra)
-    if not args.forzar and hoy < inicio:
+    if not (args.forzar or args.forzar_fecha) and hoy < inicio:
         log.info("Hoy %s es antes del primer día hábil (%s). Nada que hacer.", hoy, inicio)
         return 0
 
@@ -955,6 +955,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("ejecutar", help="Descarga lo pendiente del mes (modo programado).")
     p.add_argument("--forzar", action="store_true", help="Ignora calendario y vuelve a descargar.")
+    p.add_argument("--forzar-fecha", action="store_true",
+                   help="Ignora el calendario pero solo descarga lo pendiente del mes.")
     p.add_argument("--visible", action="store_true", help="Muestra el navegador (para calibrar).")
     p.add_argument("--rfc", nargs="+", help="Solo estos RFC.")
     p.add_argument("--solo", choices=list(DOCUMENTOS), help="Solo un tipo de documento.")
