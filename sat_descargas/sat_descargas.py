@@ -159,6 +159,7 @@ class Config:
     tiempo_espera_seg: int = 90
     reintentos: int = 2
     pausa_entre_empresas_seg: int = 5
+    formato_nombre: str = "{fecha} {doc} {rfc}"
 
 
 def cargar_config(ruta: Path = ARCHIVO_CONFIG) -> Config:
@@ -189,6 +190,7 @@ def cargar_config(ruta: Path = ARCHIVO_CONFIG) -> Config:
         tiempo_espera_seg=int(datos.get("tiempo_espera_seg", 90)),
         reintentos=int(datos.get("reintentos", 2)),
         pausa_entre_empresas_seg=int(datos.get("pausa_entre_empresas_seg", 5)),
+        formato_nombre=str(datos.get("formato_nombre", "{fecha} {doc} {rfc}")),
     )
 
 
@@ -576,14 +578,48 @@ def obtener_documento(pagina, contexto, tipo: str, empresa: Empresa, contrasena:
 ETIQUETA = {"csf": "CSF", "32d": "32D"}
 
 
+def nombre_archivo(formato: str, rfc: str, tipo: str, fecha: dt.date | None) -> str:
+    """Nombre según config (por omisión 'AAAAMMDD DOC RFC', p. ej. '20270104 CSF REF050208FK8.pdf')."""
+    texto = formato.format(fecha=fecha.strftime("%Y%m%d") if fecha else "VIGENTE",
+                           doc=ETIQUETA[tipo], rfc=rfc)
+    return re.sub(r'[<>:"/\\|?*]', "", texto).strip() + ".pdf"
+
+
 def guardar_pdf(cfg: Config, empresa: Empresa, tipo: str, datos: bytes, hoy: dt.date) -> Path:
     carpeta = cfg.carpeta_salida / empresa.rfc / str(hoy.year)
     carpeta.mkdir(parents=True, exist_ok=True)
-    archivo = carpeta / f"{hoy.isoformat()}_{empresa.rfc}_{ETIQUETA[tipo]}.pdf"
+    archivo = carpeta / nombre_archivo(cfg.formato_nombre, empresa.rfc, tipo, hoy)
     archivo.write_bytes(datos)
-    vigente = cfg.carpeta_salida / empresa.rfc / f"VIGENTE_{empresa.rfc}_{ETIQUETA[tipo]}.pdf"
+    vigente = cfg.carpeta_salida / empresa.rfc / nombre_archivo(cfg.formato_nombre, empresa.rfc, tipo, None)
     vigente.write_bytes(datos)
     return archivo
+
+
+def cmd_renombrar(args) -> int:
+    """Renombra los PDF ya descargados con el formato antiguo al formato actual."""
+    cfg = cargar_config()
+    viejo_fechado = re.compile(r"^(\d{4})-(\d{2})-(\d{2})_([A-ZÑ&0-9]{12,13})_(CSF|32D)\.pdf$", re.I)
+    viejo_vigente = re.compile(r"^VIGENTE_([A-ZÑ&0-9]{12,13})_(CSF|32D)\.pdf$", re.I)
+    tipo_de = {"CSF": "csf", "32D": "32d"}
+    cambios = 0
+    for pdf in sorted(cfg.carpeta_salida.rglob("*.pdf")):
+        m = viejo_fechado.match(pdf.name)
+        if m:
+            fecha = dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            nuevo = nombre_archivo(cfg.formato_nombre, m.group(4).upper(), tipo_de[m.group(5).upper()], fecha)
+        else:
+            m = viejo_vigente.match(pdf.name)
+            if not m:
+                continue
+            nuevo = nombre_archivo(cfg.formato_nombre, m.group(1).upper(), tipo_de[m.group(2).upper()], None)
+        destino = pdf.with_name(nuevo)
+        if destino.exists():
+            destino.unlink()
+        pdf.rename(destino)
+        cambios += 1
+        print(f"  {pdf.name}  ->  {nuevo}")
+    print(f"\n{cambios} archivo(s) renombrado(s).")
+    return 0
 
 
 def escribir_bitacora(cfg: Config, filas: list[dict]) -> None:
@@ -999,6 +1035,9 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("verificar", help="Revisa configuración, archivos, contraseñas y vigencias.")
     p.set_defaults(func=cmd_verificar)
+
+    p = sub.add_parser("renombrar", help="Renombra PDF ya descargados al formato de nombre actual.")
+    p.set_defaults(func=cmd_renombrar)
 
     p = sub.add_parser("calendario", help="Muestra el primer día hábil de cada mes.")
     p.add_argument("--anio", type=int)

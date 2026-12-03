@@ -10,7 +10,7 @@ Descarga cada mes, con la **e.firma de cada empresa**, la **Constancia de Situac
 | 2. Acceso | Entra al portal del SAT con la e.firma (.cer + .key + contraseña) de cada RFC, uno por uno. |
 | 3. Descarga | Genera la CSF y la 32-D y captura el PDF que entrega el SAT. |
 | 4. Validación | Revisa que el PDF sea del RFC correcto y del documento correcto. Extrae la fecha de emisión y el **sentido de la 32-D** (Positivo / Negativo / Sin obligaciones). |
-| 5. Archivo | Guarda `RFC/AAAA/AAAA-MM-DD_RFC_CSF.pdf` y `..._32D.pdf`, y actualiza `RFC/VIGENTE_RFC_CSF.pdf` y `VIGENTE_RFC_32D.pdf`. |
+| 5. Archivo | Guarda `RFC/AAAA/AAAAMMDD CSF RFC.pdf` y `AAAAMMDD 32D RFC.pdf` (p. ej. `20270104 CSF REF050208FK8.pdf`), y actualiza `RFC/VIGENTE CSF RFC.pdf` y `VIGENTE 32D RFC.pdf`. El formato se cambia con `formato_nombre` en `config.toml`. |
 | 6. Control | Agrega renglones a `bitacora.csv`, escribe `ULTIMO_RESUMEN.txt` y genera **alertas** si una 32-D sale **negativa** o si una e.firma vence en 45 días o menos. |
 
 Días inhábiles que ya considera: sábados, domingos, art. 74 LFT (1 ene, 1er lunes de feb, 3er lunes de mar, 1 may, 16 sep, 3er lunes de nov, 25 dic, 1 oct sexenal), Jueves y Viernes Santo. Otros días se agregan en `dias_inhabiles_extra`.
